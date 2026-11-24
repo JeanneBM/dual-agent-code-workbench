@@ -7,6 +7,28 @@ GitHub PR import, separate provider adapters, optional SQLite history and JSON e
 Demo output is scripted. Live adapters are tested with mocked HTTP; real model
 access, quality, quotas and billing require validation with your own accounts.
 
+## Architecture
+
+Local Streamlit application with bounded author/reviewer rounds. Demo uses scripted replies; live mode uses provider APIs. Saving history is optional. The operator reviews the proposed patch.
+
+```mermaid
+flowchart TD
+  USER(("Operator")) --> UI["Streamlit UI"]
+  GH["GitHub PR snapshot: read only"] --> UI
+  subgraph LOCAL["Local workbench"]
+    UI --> ENGINE["Bounded exchange: one or two rounds"]
+    ENGINE --> AUTHOR["Author adapter: GPT or Claude"]
+    AUTHOR -->|"proposal"| REVIEW["Other model: structured review"]
+    REVIEW -->|"one optional revision"| AUTHOR
+    REVIEW --> VALID["Review validation and run status"]
+    VALID --> UI
+    UI -->|"opt-in save"| DB[("SQLite run history")]
+    UI --> EXPORT["JSON download and human review"]
+  end
+  AUTHOR --> API["OpenAI Responses or Anthropic Messages"]
+  REVIEW --> API
+```
+
 ## Start locally
 
 Python 3.11+ (CI: 3.12). From the project directory:

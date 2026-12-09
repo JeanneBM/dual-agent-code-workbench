@@ -4,11 +4,13 @@ from workbench.store import Store
 from workbench.github import load_pr, GitHubError
 
 
-def test_history_roundtrip_and_deletion(tmp_path):
+def test_table_is_upserted_after_every_turn_and_can_be_deleted(tmp_path):
     store = Store(tmp_path/'history.sqlite')
-    record = {'id':'abc','created':'now','events':[{'text':'proposal'}]}
+    record = {'id':'abc','created':'t0','updated':'t0','task':'Fix average\nmore','messages':[]}
     store.save(record)
-    assert store.get('abc') == record and store.list() == [('abc','now')]
+    store.save({**record, 'updated':'t1', 'messages':[{'text':'proposal'}]})
+    assert store.get('abc')['messages'] == [{'text':'proposal'}]
+    assert store.list() == [('abc','t1','Fix average')]
     store.delete('abc')
     assert store.get('abc') is None
 

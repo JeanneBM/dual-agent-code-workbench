@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dual-agent-code-workbench"
-version = "0.1.0"
-description = "One local workspace for GPT and Claude to propose and review code changes."
+version = "0.2.0"
+description = "One local table where GPT, Claude and a human chair propose, cross-review and decide on code changes."
 requires-python = ">=3.11"
 dependencies = ["httpx>=0.27,<0.29", "streamlit>=1.40,<2", "python-dotenv>=1,<2"]
 

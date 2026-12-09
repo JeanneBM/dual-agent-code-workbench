@@ -65,7 +65,9 @@ notes and the last messages at the table, including the other model's output.
 
 1. Paste source/diff and acceptance criteria, or import one GitHub PR snapshot.
    Choose a call budget for the table (2–30).
-2. Give the floor. Nobody speaks until you press a button or mention them in the chat.
+2. Give the floor from the left panel. Nobody speaks until you press a button or mention them
+   in the chat. Each answer appears at the bottom of the conversation, right above the chat
+   box, with the full patch and Accept/Reject buttons for every new finding.
 
 | Action | Who speaks | Calls |
 |---|---|---|
@@ -152,7 +154,7 @@ drives the demo table end to end. No paid calls are required by CI.
 
 | File | Purpose |
 |---|---|
-| `app.py` | Table UI: conversation, floor controls, findings triage, decisions |
+| `app.py` | Table UI: controls in the left panel, newest turn above the chat box, triage, decisions |
 | `workbench/table.py` | Turn rules, budget, prompts per intent, validation of model turns |
 | `workbench/providers.py` | Structured GPT and Claude turns and the labelled demo adapter |
 | `workbench/github.py` | Read-only PR snapshot import |

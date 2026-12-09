@@ -36,8 +36,9 @@ def providers_for(mode):
 
 
 def act(fn, *args, spinner="The table is working…"):
-    """Run one chair action, save the table if opted in, and redraw."""
+    """Run one chair action, remember what was new, save if opted in, and redraw."""
     state = st.session_state.table
+    st.session_state.seen = len(state["messages"])
     try:
         with st.spinner(spinner):
             fn(*args)
@@ -48,32 +49,18 @@ def act(fn, *args, spinner="The table is working…"):
     st.rerun()
 
 
-# ---- sidebar: saved tables -------------------------------------------------------------
-with st.sidebar:
-    st.header("Tables")
-    if "table" in st.session_state and st.button("Leave this table", key="leave"):
-        del st.session_state.table
-        st.rerun()
-    saved = {row[0]: f"{row[2]} · {row[1][:16]}" for row in store.list()}
-    selected = st.selectbox("Saved locally", [""] + list(saved),
-                            format_func=lambda x: saved.get(x, "Select a table"))
-    if selected and st.button("Open", key="open_saved"):
-        st.session_state.table = store.get(selected)
-        st.rerun()
-    if selected and st.button("Delete", key="delete_saved"):
-        store.delete(selected)
-        if st.session_state.get("table", {}).get("id") == selected:
-            del st.session_state.table
-        st.rerun()
-    st.caption("Saved tables contain the task, code and every reply, never API keys.")
-
-st.title("Dual Agent Code Workbench")
-st.caption("GPT, Claude and you at one table. They propose and review each other; you chair and decide.")
-
-
 # ---- setup -----------------------------------------------------------------------------
 def setup():
     st.info("Local PoC: models propose and review. Code is not applied, tests are not run, PRs are not posted.")
+    with st.container(border=True):
+        st.markdown(
+            "**How it works**\n"
+            "1. Describe the task and paste the code or diff below (or import a PR), then **Sit down at the table**.\n"
+            "2. Use the buttons in the **left panel** to give GPT and Claude the floor: propose, review each other, "
+            "answer findings. Or write in the chat box at the bottom, starting with `@GPT`, `@Claude` or `@both`.\n"
+            "3. Each answer appears at the bottom of the conversation, right above the chat box, with the full "
+            "patch and **Accept / Reject** buttons for every finding. When the patch is good enough, use "
+            "**Enough** in the left panel.")
     c1, c2, c3 = st.columns(3)
     mode = c1.radio("Execution", ["demo", "live"], horizontal=True,
                     help="Demo is scripted and makes no network calls.")
@@ -107,33 +94,14 @@ def setup():
         except ValueError as error:
             st.error(str(error))
             return
-        st.session_state.table = state
+        st.session_state.table, st.session_state.seen = state, 0
         if persist:
             store.save(state)
         st.rerun()
 
 
-# ---- the table -------------------------------------------------------------------------
-def message(m, t):
-    who = m["speaker"]
-    with st.chat_message(NAME.get(who, who), avatar=AVATAR.get(who)):
-        head = f"**{NAME.get(who, who)}** · {KIND.get(m['kind'], m['kind'])}"
-        head += "".join(f" · {x}" for x in [m.get("about"), ", ".join(m.get("finding_ids", []))] if x)
-        st.markdown(head)
-        if m["kind"] == "error":
-            st.error(m["text"])
-        else:
-            st.markdown(safe_md(m["text"]))
-        if m["kind"] == "proposal":
-            with st.expander(f"Patch {m['about']}"):
-                st.code(t.patch(m["about"])["text"], language="diff", wrap_lines=True)
-        if m.get("suggest_next"):
-            st.caption("Suggests next: " + safe_md(m["suggest_next"]))
-        if any((m.get("usage") or {}).values()):
-            st.caption(f"Reported tokens: input={m['usage']['input_tokens']}, output={m['usage']['output_tokens']}")
-
-
-def finding(f, t):
+# ---- rendering -------------------------------------------------------------------------
+def finding(f, t, prefix=""):
     author = t.patch(f["patch_id"])["author"]
     with st.container(border=True):
         st.markdown(f"{SEVERITY[f['severity']]} **{f['id']} · {f['severity']}** · {f['reviewer']} on "
@@ -144,13 +112,50 @@ def finding(f, t):
             st.markdown(f"↳ **{author} {'agrees' if r['stance'] == 'agree' else 'disputes'}:** {safe_md(r['note'])}")
         st.caption(f"Status: **{f['status']}**" + (f" · your note: {safe_md(f['chair_note'])}" if f["chair_note"] else ""))
         if t.is_open:
-            note = st.text_input("Note", key=f"note_{f['id']}", label_visibility="collapsed",
+            note = st.text_input("Note", key=f"{prefix}note_{f['id']}", label_visibility="collapsed",
                                  placeholder="Optional note for the author")
             a, r = st.columns(2)
-            if a.button("Accept", key=f"acc_{f['id']}", disabled=f["status"] == "accepted"):
+            if a.button("Accept", key=f"{prefix}acc_{f['id']}", disabled=f["status"] == "accepted"):
                 act(t.triage, f["id"], True, note)
-            if r.button("Reject", key=f"rej_{f['id']}", disabled=f["status"] == "rejected"):
+            if r.button("Reject", key=f"{prefix}rej_{f['id']}", disabled=f["status"] == "rejected"):
                 act(t.triage, f["id"], False, note)
+
+
+def message(m, t, full=False):
+    """One message. `full` shows the patch and finding cards inline (used for the latest turn)."""
+    who = m["speaker"]
+    with st.chat_message(NAME.get(who, who), avatar=AVATAR.get(who)):
+        head = f"**{NAME.get(who, who)}** · {KIND.get(m['kind'], m['kind'])}"
+        head += "".join(f" · {x}" for x in [m.get("about"), ", ".join(m.get("finding_ids", []))] if x)
+        st.markdown(head)
+        if m["kind"] == "error":
+            st.error(m["text"])
+        elif m["kind"] == "question":
+            st.info(safe_md(m["text"]))
+        else:
+            st.markdown(safe_md(m["text"]))
+        if m["kind"] == "proposal":
+            if full:
+                st.code(t.patch(m["about"])["text"], language="diff", wrap_lines=True)
+            else:
+                with st.expander(f"Patch {m['about']}"):
+                    st.code(t.patch(m["about"])["text"], language="diff", wrap_lines=True)
+        if m["kind"] in {"review", "signoff"} and m.get("finding_ids"):
+            if full:
+                for fid in m["finding_ids"]:
+                    finding(t.finding(fid), t, prefix="new_")
+            else:
+                for fid in m["finding_ids"]:
+                    f = t.finding(fid)
+                    st.caption(f"{SEVERITY[f['severity']]} {fid} · {f['severity']} · {safe_md(f['issue'])}")
+        if m["kind"] == "response":
+            for fid in m.get("finding_ids", []):
+                r = t.finding(fid)["author_response"]
+                st.markdown(f"- **{fid}** {'agrees' if r['stance'] == 'agree' else 'disputes'}: {safe_md(r['note'])}")
+        if m.get("suggest_next"):
+            st.caption("Suggests next: " + safe_md(m["suggest_next"]))
+        if any((m.get("usage") or {}).values()):
+            st.caption(f"Reported tokens: input={m['usage']['input_tokens']}, output={m['usage']['output_tokens']}")
 
 
 def on_the_table(t):
@@ -177,33 +182,31 @@ def on_the_table(t):
                     st.caption(f"{f['id']} · {f['severity']} · {f['status']} · {safe_md(f['issue'])}")
 
 
+# ---- controls (left panel, always visible) -----------------------------------------------
 def floor(t):
     st.subheader("Give the floor")
-    st.caption(f"{t.calls_left()} of {t.state['budget']} calls left. Models speak only when you press a button.")
+    st.caption(f"{t.calls_left()} of {t.state['budget']} calls left.")
     one, two = t.blocked(1), t.blocked(2)
     if one:
         st.info(one)
-    cols = st.columns(3)
-    for col, agent in zip(cols, AGENTS):
+    for agent in AGENTS:
         mine, theirs, todo = t.latest(agent), t.latest(peer(agent)), len(t.unanswered(agent))
-        with col:
-            st.markdown(f"**{AVATAR[agent]} {agent}**")
-            if st.button(f"{'Revise ' + mine['id'] if mine else 'Propose'} · 1 call", key=f"propose_{agent}",
-                         disabled=bool(one)):
-                act(t.propose, agent, spinner=f"{agent} is writing a patch…")
-            if st.button(f"Review {peer(agent)}'s {theirs['id'] if theirs else 'patch'} · 1 call",
-                         key=f"review_{agent}", disabled=bool(one) or not theirs):
-                act(t.review, agent, spinner=f"{agent} is reviewing…")
-            if st.button(f"Answer {todo} finding(s) · 1 call", key=f"respond_{agent}", disabled=bool(one) or not todo):
-                act(t.respond, agent, spinner=f"{agent} is answering the review…")
-    with cols[2]:
-        st.markdown("**Both, independently**")
-        if st.button("Both propose / revise · 2 calls", key="propose_both", disabled=bool(two)):
-            act(t.propose, *AGENTS, spinner="GPT and Claude are writing patches…")
-        cost = sum(1 for a in AGENTS if t.latest(a))
-        if st.button(f"Cross-review · {cost or 2} call(s)", key="cross_review",
-                     disabled=not cost or bool(t.blocked(cost))):
-            act(t.cross_review, spinner="Each model is reviewing the other's patch…")
+        st.markdown(f"**{AVATAR[agent]} {agent}**")
+        if st.button(f"{'Revise ' + mine['id'] if mine else 'Propose a patch'} · 1 call", key=f"propose_{agent}",
+                     disabled=bool(one)):
+            act(t.propose, agent, spinner=f"{agent} is writing a patch…")
+        if st.button(f"Review {peer(agent)}'s {theirs['id'] if theirs else 'patch'} · 1 call",
+                     key=f"review_{agent}", disabled=bool(one) or not theirs):
+            act(t.review, agent, spinner=f"{agent} is reviewing…")
+        if st.button(f"Answer {todo} finding(s) · 1 call", key=f"respond_{agent}", disabled=bool(one) or not todo):
+            act(t.respond, agent, spinner=f"{agent} is answering the review…")
+    st.markdown("**Both, independently**")
+    if st.button("Both propose / revise · 2 calls", key="propose_both", disabled=bool(two)):
+        act(t.propose, *AGENTS, spinner="GPT and Claude are writing patches…")
+    cost = sum(1 for a in AGENTS if t.latest(a))
+    if st.button(f"Cross-review · {cost or 2} call(s)", key="cross_review",
+                 disabled=not cost or bool(t.blocked(cost))):
+        act(t.cross_review, spinner="Each model is reviewing the other's patch…")
 
 
 def finish(t):
@@ -214,17 +217,14 @@ def finish(t):
         pid = st.selectbox("Patch", [p["id"] for p in latest], key="finish_patch",
                            format_func=lambda i: f"{i} · {t.patch(i)['author']} v{t.patch(i)['version']}")
         signer = peer(t.patch(pid)["author"])
-        a, b, c = st.columns(3)
-        if a.button(f"Enough: {signer} signs off · 1 call", key="enough", type="primary",
-                    disabled=t.calls_left() < 1):
+        if st.button(f"Enough: {signer} signs off · 1 call", key="enough", type="primary",
+                     disabled=t.calls_left() < 1):
             act(t.enough, pid, note, spinner=f"{signer} is checking for blockers only…")
-        if b.button("Accept without sign-off", key="accept"):
+        st.caption(f"{signer} looks for blockers only. Good enough closes the table and defers the nits; "
+                   "a blocker keeps it open and the decision stays yours.")
+        if st.button("Accept without sign-off", key="accept"):
             act(t.accept, pid, note)
-        st.caption("Enough: the other model checks for blockers only (critical/high). Good enough closes the "
-                   "table and defers the remaining nits; a blocker keeps it open and the decision stays yours.")
-    else:
-        c = st.columns(3)[0]
-    if c.button("Abandon", key="abandon"):
+    if st.button("Abandon", key="abandon"):
         act(t.abandon, note)
 
 
@@ -233,6 +233,7 @@ def closed(t):
     if d["status"] == "accepted":
         st.success(f"Accepted {d['patch_id']} by {d['author']}"
                    + (f", signed off by {d['signed_off_by']}." if d["signed_off_by"] else ", without sign-off."))
+        st.code(t.patch(d["patch_id"])["text"], language="diff", wrap_lines=True)
     else:
         st.info("Abandoned.")
     deferred = [f for f in state["findings"] if f["status"] == "deferred"]
@@ -271,6 +272,7 @@ def chat(t, text):
     act(run, spinner="Passing the floor…" if agents else "Noting…")
 
 
+# ---- the table -------------------------------------------------------------------------
 def table_page(state):
     try:
         providers = providers_for(state["mode"])
@@ -278,8 +280,16 @@ def table_page(state):
         providers = {}
         st.warning(f"{error}. Agent turns are disabled; you can still read, triage and decide.")
     t = Table(state, providers)
-    if flash := st.session_state.pop("flash", None):
-        st.warning(flash)
+    with st.sidebar:
+        if t.is_open:
+            floor(t)
+            st.divider()
+            finish(t)
+            st.divider()
+        if st.button("Leave this table", key="leave"):
+            del st.session_state.table
+            st.rerun()
+
     if state["mode"] == "demo":
         st.warning("SCRIPTED DEMO — not live model output.")
     m = st.columns(4)
@@ -290,29 +300,53 @@ def table_page(state):
     with st.expander("Task and source context"):
         st.markdown(safe_md(state["task"]))
         st.code(state["context"], language="diff", wrap_lines=True)
-    left, right = st.columns([3, 2], gap="large")
-    with left:
-        st.subheader("Conversation")
-        if not state["messages"]:
-            st.caption("Nobody has spoken yet. Give the floor below, or write to the table.")
-        for msg in state["messages"]:
-            message(msg, t)
-        for q in state["pending_questions"]:
-            st.info(f"**{q['from']} is waiting for your answer:** {safe_md(q['text'])}")
-    with right:
+    with st.expander("On the table: latest patches and all their findings"):
         on_the_table(t)
-    st.divider()
-    if t.is_open:
-        floor(t)
-        finish(t)
-        if text := st.chat_input("Write to the table. Start with @GPT, @Claude or @both to give them the floor."):
-            chat(t, text)
-    else:
+
+    # Newest at the bottom, next to the chat box: the page stays scrolled there.
+    st.subheader("Conversation")
+    seen = min(st.session_state.get("seen", len(state["messages"])), len(state["messages"]))
+    if not state["messages"]:
+        st.caption("Nobody has spoken yet. Use the buttons in the left panel, or write in the chat box below.")
+    for msg in state["messages"]:
+        if msg["seq"] == seen + 1:
+            st.divider()
+            st.caption("New since your last action")
+        message(msg, t, full=msg["seq"] > seen)
+    for q in state["pending_questions"]:
+        st.info(f"**{q['from']} is waiting for your answer:** {safe_md(q['text'])}\n\n"
+                "Answer in the chat box below.")
+    if flash := st.session_state.pop("flash", None):
+        st.warning(flash)
+    if not t.is_open:
         closed(t)
     st.caption("A review or sign-off is a model opinion, not a test result. Agreement between models is not proof.")
+    if t.is_open:
+        if text := st.chat_input("Write to the table. Start with @GPT, @Claude or @both to give them the floor."):
+            chat(t, text)
 
+
+st.title("Dual Agent Code Workbench")
+st.caption("GPT, Claude and you at one table. They propose and review each other; you chair and decide.")
 
 if "table" in st.session_state:
     table_page(st.session_state.table)
 else:
     setup()
+
+# ---- saved tables (always at the bottom of the left panel) --------------------------------
+with st.sidebar:
+    with st.expander("Saved tables"):
+        saved = {row[0]: f"{row[2]} · {row[1][:16]}" for row in store.list()}
+        selected = st.selectbox("Saved locally", [""] + list(saved),
+                                format_func=lambda x: saved.get(x, "Select a table"))
+        if selected and st.button("Open", key="open_saved"):
+            opened = store.get(selected)
+            st.session_state.table, st.session_state.seen = opened, len(opened["messages"])
+            st.rerun()
+        if selected and st.button("Delete", key="delete_saved"):
+            store.delete(selected)
+            if st.session_state.get("table", {}).get("id") == selected:
+                del st.session_state.table
+            st.rerun()
+        st.caption("Saved tables contain the task, code and every reply, never API keys.")
